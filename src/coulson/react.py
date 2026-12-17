@@ -60,7 +60,10 @@ from .guards import (
 from .grounding import (
     extract_written_paths, unmatched_produces,
 )
-from .parsing import parse_action, parse_function_call, unwrap_final_answer
+from .parsing import (
+    is_truncated_finish, parse_action, parse_function_call,
+    unparsed_disposition, unwrap_final_answer,
+)
 
 from .tools import (
     CACHEABLE_READ_TOOLS, SIDE_EFFECT_TOOLS,
@@ -702,6 +705,7 @@ async def run(profile, task: dict, progress_callback: Callable | None = None) ->
                                 call_id=reqs.effective_task or reqs.primary_capability,
                                 last_error="No model candidates available",
                                 error_category="availability",
+                                model="",  # nothing picked → nothing to exclude
                             )
 
                         result = await get_dispatcher().execute(
@@ -743,6 +747,7 @@ async def run(profile, task: dict, progress_callback: Callable | None = None) ->
                                 call_id=reqs.effective_task or reqs.primary_capability,
                                 last_error=result.message,
                                 error_category=result.category,
+                                model=pick.model.litellm_name,
                             )
                         logger.debug(
                             f"[Task #{task_id}] transport retry "
@@ -838,30 +843,51 @@ async def run(profile, task: dict, progress_callback: Callable | None = None) ->
 
             # ── FORMAT CORRECTION (sub-iteration) ──
             if parsed is None:
-                # If the response is substantial natural-language text
-                # (not a raw tool call or envelope), accept as final
-                # answer rather than wasting a correction on format.
-                _looks_like_tool = any(
-                    marker in content[:100]
-                    for marker in (
-                        '"tool_call"', '"tool":', "<|function_call|>",
-                        "```tool_code", '"write_file"', '"read_file"',
-                    )
+                _finish = response.get("finish_reason")
+                _truncated = is_truncated_finish(_finish)
+                _disposition = unparsed_disposition(
+                    content,
+                    can_correct=(format_corrections < MAX_FORMAT_CORRECTIONS
+                                 and sub_corrections < MAX_SUB_CORRECTIONS),
+                    truncated=_truncated,
                 )
-                if len(content) > 200 and not _looks_like_tool:
+                if _disposition in ("accept", "salvage"):
                     result_text = unwrap_final_answer(content)
                     logger.info(
                         f"[Task #{task_id}] Accepting unparsed response "
-                        f"as final answer ({len(content)} chars)"
+                        f"as final answer ({len(content)} chars, "
+                        f"{_disposition}, finish_reason={_finish!r})"
                     )
                     parsed = {"action": "final_answer", "result": result_text}
-                elif format_corrections < MAX_FORMAT_CORRECTIONS and sub_corrections < MAX_SUB_CORRECTIONS:
+                elif _disposition == "correct":
                     format_corrections += 1
                     sub_corrections += 1
                     logger.warning(
                         f"[Task #{task_id}] JSON parse failed — "
                         f"format-correction {format_corrections}/{MAX_FORMAT_CORRECTIONS}"
+                        f" (finish_reason={_finish!r})"
                     )
+                    if _truncated:
+                        # Cut off by the output-token limit (typically a model
+                        # spending its budget on visible reasoning). Keep only
+                        # the head so the retry isn't dominated by the
+                        # monologue, and say exactly what went wrong.
+                        messages.append({"role": "assistant",
+                                         "content": content[:4000] + "\n…[cut off]"})
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "Your previous response hit the output-length "
+                                "limit and was cut off before any final answer. "
+                                "Do NOT write reasoning, plans or drafts. "
+                                "Respond with ONLY the final JSON block:\n"
+                                "```json\n"
+                                '{"action": "final_answer", "result": ...}\n'
+                                "```\nKeep it complete and as compact as the "
+                                "task allows."
+                            ),
+                        })
+                        continue  # inner loop — re-prompt LLM
                     messages.append({"role": "assistant", "content": content})
                     messages.append({
                         "role": "user",

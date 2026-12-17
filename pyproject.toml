@@ -7,7 +7,7 @@ name = "coulson"
 version = "0.1.0"
 description = "Agent runtime for KutAI: ReAct loop, tool execution, context building and guards for profile-shaped agents."
 readme = "README.md"
-license = "MIT"
+license = "LicenseRef-PolyForm-Strict-1.0.0"
 authors = [{ name = "Sakir Cimen" }]
 keywords = ["ai-agents", "react-agent", "agent-runtime", "tool-use", "llm", "kutai"]
 classifiers = [

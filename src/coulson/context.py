@@ -879,15 +879,20 @@ async def build_user_context(
         task_context = {}
 
     # ── Canonical product name (i2p) — injected fresh from the store ──
-    try:
-        _pn = await _load_product_name(
-            task.get("mission_id") or task_context.get("mission_id")
-        )
-        _pn_block = _product_name_block(_pn)
-        if _pn_block:
-            parts.append(_pn_block)
-    except Exception:
-        pass
+    # Never into the step that PRODUCES the name (i2p 0.0y): telling the
+    # decider which name is "canonical" makes it copy whatever the store
+    # holds (a prior attempt's output on a re-run). m91 2026-12-05.
+    _outputs = task_context.get("output_artifacts") or []
+    if "product_name" not in _outputs:
+        try:
+            _pn = await _load_product_name(
+                task.get("mission_id") or task_context.get("mission_id")
+            )
+            _pn_block = _product_name_block(_pn)
+            if _pn_block:
+                parts.append(_pn_block)
+        except Exception:
+            pass
 
     # ── Task context fields (always injected if present) ──
     if "workspace_snapshot" in task_context:
